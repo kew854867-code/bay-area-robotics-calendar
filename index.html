@@ -249,23 +249,34 @@ const EV = [{"title":"Humanoids Summit Silicon Valley 2026","start":"2026-12-01"
 const STATS = {"scanned": 8694, "kept": 44, "sources": [{"label": "Cerebral Valley sheet", "n": 8366}, {"label": "Luma SF feed", "n": 63}, {"label": "Subscribed Luma calendars", "n": 219}], "swept_on": "2026-11-30"};
 const TIERS = [["must","🔥 Must attend"],["worth","⭐ Worth attending"],["watch","👀 Worth watching"]];
 const THEMES = [["robotics","Robotics · Embodied AI"],["agents","AI Agents"]];
-const state = {q:"", theme:new Set(), tier:new Set(), month:new Set(), inperson:false};
+const state = {q:"", theme:new Set(["robotics"]), tier:new Set(), month:new Set(), inperson:false};
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? "" : s)
   .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 
-/* roll the list forward: never show a day that has already passed in Pacific time */
-const todayPT = new Date(new Date().toLocaleString("en-US",{timeZone:"America/Los_Angeles"}))
-  .toISOString().slice(0,10);
-const dayKey = e => (e.start || "").slice(0,10) || "9999-99-99";
-const monKey = e => dayKey(e).slice(0,7);
-// an event is live until it ENDS — a conference running Mon-Thu must not
-// vanish on Tuesday just because its start date is behind us
-// An event is live until it ENDS: a conference running Mon-Thu must not vanish
-// on Tuesday just because its start date is behind us. One already under way is
-// filed under today rather than under the past date it opened on.
-const endKey = e => (e.end || e.start || "").slice(0,10) || "9999-99-99";
-const LIVE = EV.filter(e => endKey(e) >= todayPT);
+const pacific = "America/Los_Angeles";
+const datePT = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: pacific, year: "numeric", month: "2-digit", day: "2-digit"
+});
+const clockPT = new Intl.DateTimeFormat("en-US", {
+  timeZone: pacific, hour: "numeric", minute: "2-digit"
+});
+const localDay = value => {
+  if (!value) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const instant = new Date(value);
+  return Number.isNaN(+instant) ? "" : datePT.format(instant);
+};
+const todayPT = datePT.format(new Date());
+const dayKey = e => localDay(e.start) || "9999-99-99";
+const endKey = e => localDay(e.end) || dayKey(e);
+const hasDetails = e => {
+  try {
+    const url = new URL(e.url);
+    return ["https:", "http:"].includes(url.protocol) && Boolean(url.hostname);
+  } catch { return false; }
+};
+const LIVE = EV.filter(e => hasDetails(e) && endKey(e) >= todayPT);
 const slotKey = e => (dayKey(e) < todayPT && endKey(e) >= todayPT) ? todayPT : dayKey(e);
 
 const fmtDay = iso => {
@@ -274,18 +285,20 @@ const fmtDay = iso => {
           num:d.toLocaleDateString("en-US",{month:"long", day:"numeric"})};
 };
 const fmtTime = e => {
-  if (!e.start || e.start.length <= 10) return "Time TBC";
-  const d = new Date(e.start);
-  if (isNaN(d)) return "Time TBC";
-  return d.toLocaleTimeString("en-US",{hour:"numeric", minute:"2-digit",
-                                       timeZone:"America/Los_Angeles"}) + " PT";
+  const first = dayKey(e), last = endKey(e);
+  const dayRange = first === last ? "" : fmtDay(first).num + " – " + fmtDay(last).num;
+  if (!localDay(e.start) || e.start.length <= 10) return dayRange || "See event page for time";
+  const start = clockPT.format(new Date(e.start));
+  if (dayRange) return dayRange + " · Starts " + start + " PT";
+  const end = e.end && e.end.length > 10 && localDay(e.end) ? clockPT.format(new Date(e.end)) : "";
+  return start + (end && end !== start ? " – " + end : "") + " PT";
 };
 
 const months = [...new Set(LIVE.map(e=>slotKey(e).slice(0,7)))].filter(m => m < "9999").sort();
 
 function chip(box, key, label, value, count){
   const b = document.createElement("button");
-  b.type = "button"; b.className = "chip"; b.setAttribute("aria-pressed","false");
+  b.type = "button"; b.className = "chip"; b.setAttribute("aria-pressed", String(state[key].has(value)));
   b.innerHTML = esc(label) + (count != null ? ` <span class="ct">${count}</span>` : "");
   b.addEventListener("click", () => {
     const set = state[key];
@@ -353,7 +366,7 @@ function rowHTML(e){
 }
 
 function renderFeatured(){
-  const f = LIVE.filter(e => e.featured);
+  const f = LIVE.filter(e => e.featured && match(e));
   $("featured").innerHTML = f.map(e => {
     const where = e.online && !e.city ? "Online" : (e.location || e.city || "Venue TBC");
     const title = e.url
@@ -370,6 +383,7 @@ function renderFeatured(){
 }
 
 function render(){
+  renderFeatured();
   const rows = LIVE.filter(match);
   const groups = new Map();
   rows.forEach(e => { const k = slotKey(e); if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(e); });
@@ -384,7 +398,7 @@ function render(){
   }
   $("list").innerHTML = keys.map(k => {
     const d = fmtDay(k);
-    const items = groups.get(k).sort((a,b)=>(a.start||"").localeCompare(b.start||""));
+    const items = groups.get(k).sort((a,b)=>Date.parse(a.start) - Date.parse(b.start));
     return `<section class="daygroup">
       <div class="dayhead"><span class="dnum">${d.num}</span><span class="ddow">${d.dow}</span>
       <span class="dcount">${items.length}</span></div>
@@ -393,9 +407,13 @@ function render(){
   }).join("");
 }
 
-renderFeatured();
 
 $("pScanned").textContent = (STATS.scanned || 0).toLocaleString("en-US");
+if (STATS.swept_on) {
+  const d = new Date(STATS.swept_on + "T12:00:00Z");
+  $("pSweptOn").textContent = " on " + d.toLocaleDateString("en-US",
+    {month:"short", day:"numeric", timeZone:"UTC"});
+}
 $("pKept").textContent = LIVE.length;
 $("pMust").textContent = LIVE.filter(e=>e.tier==="must").length;
 const liveDates = LIVE.map(slotKey).filter(d=>d<"9999").sort();
